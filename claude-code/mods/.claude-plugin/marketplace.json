@@ -38,6 +38,11 @@
       "description": "Your context window as a stacked bar above the prompt, a color per category, with token counts and the compaction point, plus one row with folder, git branch with its unpushed commits and the working tree's changes, model and effort. /context-bar shows or hides it."
     },
     {
+      "name": "context-panel",
+      "source": "./context-panel",
+      "description": "Inspect context usage by category in a side pane. /ctx toggles the pane and /ctx exact requests a full token count."
+    },
+    {
       "name": "glance",
       "source": "./glance",
       "description": "One line above the prompt with what needs you: next meeting, PRs, Linear issues and Slack DMs. /glance lists them all."

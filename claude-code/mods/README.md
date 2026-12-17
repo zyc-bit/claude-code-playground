@@ -7,6 +7,7 @@ Claude Code mods: plugins with a hooks module that can change what Claude Code d
 | [`blast-radius/`](blast-radius/) | Holds a risky shell command (`rm -rf`, `git reset --hard`, a force push, a migration) and shows what it would change, with Proceed and Cancel buttons. |
 | [`replay-theater/`](replay-theater/) | Lets you step through the file edits Claude made in the last turn, one diff at a time. |
 | [`token-weather/`](token-weather/) | Draws a live forecast of the context window above the prompt. |
+| [`context-panel/`](context-panel/) | Shows an expandable breakdown of context usage in a side pane. Run `/ctx` to toggle it. [Try it from this fork](context-panel/#run-it). |
 
 The mods need Claude Code 2.1.287 or later, where mods load by default.
 
