@@ -233,3 +233,53 @@ test('declines old state shape cleanly', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /Waiting for session context data/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('refreshes the pane and status line on every session.measure event, even without a context change flag', async ($, on) => {
+  const statusUpdates: (string | undefined)[] = []
+  let tokens = 60_000
+  let breakdown = sampleBreakdown()
+  mock.clock(on, { now: 10_000 })
+
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', (_, e) => {
+    statusUpdates.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('settings.read', () => ({ value: { effortLevel: 'xhigh' } }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 1_000,
+      context: {
+        tokens,
+        window: 200_000,
+        percent: Math.round((tokens / 200_000) * 100),
+        breakdown,
+      },
+      rateLimits: [],
+      cost: { usd: 0.125 },
+      promptCache: { isWarm: true, ttl: '5m' },
+    },
+  }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(statusUpdates.at(-1)).toBe('ctx 40% (80k/200k) · Sonnet 4.6 · xhigh')
+
+  tokens = 110_000
+  breakdown = { ...sampleBreakdown(), totalTokens: 110_000, percentage: 55 }
+  await $.session.measure({
+    context: { tokens: 110_000, window: 200_000, percent: 55 },
+    changed: ['rateLimits'],
+  })
+
+  expect(statusUpdates.at(-1)).toBe('ctx 55% (110k/200k) · Sonnet 4.6 · xhigh')
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /55%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /110k .* 200k tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Updated/ })).toBeDefined()
+  await ui.unmount()
+})

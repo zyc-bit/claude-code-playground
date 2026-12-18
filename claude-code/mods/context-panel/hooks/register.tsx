@@ -5,7 +5,6 @@ import type {
   EngineInterface,
   Register,
   SessionContextBreakdown,
-  SessionContextUsage,
 } from 'claude-code'
 
 import type {
@@ -58,6 +57,14 @@ function formatUsd(usd: number): string {
   if (usd < 0.01) return `$${usd.toFixed(4)}`
   if (usd < 1) return `$${usd.toFixed(3)}`
   return `$${usd.toFixed(2)}`
+}
+
+function formatClock(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms)) return undefined
+  const d = new Date(ms)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
 }
 
 function shortPath(p: string): string {
@@ -412,41 +419,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    const prev = await read($, snapshotAtom)
-    const context: SessionContextUsage = e.context
-
-    $.ui.status(
-      formatStatusLine(
-        context.tokens,
-        context.window,
-        context.percent,
-        prev?.breakdown,
-        prev?.model,
-        prev?.effort,
-      ),
-    )
-
-    if (e.changed.includes('context') || !prev?.breakdown) {
-      await refreshSnapshot($, 'summary')
-    } else {
-      const now = await $.clock.now()
-      await update($, snapshotAtom, cur =>
-        cur
-          ? {
-              ...cur,
-              tokens: context.tokens,
-              window: context.window,
-              percent: context.percent,
-              costUsd: e.cost?.usd ?? cur.costUsd,
-              promptCache: e.promptCache
-                ? { isWarm: e.promptCache.isWarm, ttl: e.promptCache.ttl }
-                : cur.promptCache,
-              updatedAt: now,
-            }
-          : cur,
-      )
-    }
-
+    await refreshSnapshot($, 'summary')
     return next(e)
   })
 
@@ -965,6 +938,16 @@ export const register: Register = on => {
                 </Text>
                 <Text dimColor size="caption" tabular>
                   {formatUsd(snap.costUsd)}
+                </Text>
+              </Box>
+            )}
+            {formatClock(snap.updatedAt) !== undefined && (
+              <Box justifyContent="space-between">
+                <Text dimColor size="caption">
+                  Updated
+                </Text>
+                <Text dimColor size="caption" tabular>
+                  {formatClock(snap.updatedAt)}
                 </Text>
               </Box>
             )}
