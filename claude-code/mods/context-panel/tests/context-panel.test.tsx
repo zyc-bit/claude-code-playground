@@ -155,6 +155,38 @@ test('renders compact context breakdown, expands details, and updates compact st
   }
 })
 
+test('bar fills a wide pane up to two columns from the right edge', async ($, on) => {
+  mock.clock(on, { now: 10_000 })
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('settings.read', () => ({ value: { effortLevel: 'high' } }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 1_000,
+      context: {
+        tokens: 60_000,
+        window: 200_000,
+        percent: 30,
+        breakdown: sampleBreakdown(),
+      },
+      rateLimits: [],
+    },
+  }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, bodyColumns: 80 },
+    surface: 'terminal',
+  })
+
+  expect(await ui.find({ type: 'Text', text: /^[█▒░]{78}$/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('handles /ctx exact refresh command', async ($, on) => {
   const detailsSeen: (string | undefined)[] = []
   mock.clock(on, { now: 10_000 })

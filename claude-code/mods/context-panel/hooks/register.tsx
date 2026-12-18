@@ -194,7 +194,7 @@ function buildBarSegments(
   maxTokens: number,
   width: number,
 ): { text: string; color: Color; dim?: boolean }[] {
-  const safeWidth = Math.max(12, Math.min(44, width))
+  const safeWidth = Math.max(12, width)
   if (maxTokens <= 0) {
     return [{ text: '░'.repeat(safeWidth), color: 'inactive', dim: true }]
   }
