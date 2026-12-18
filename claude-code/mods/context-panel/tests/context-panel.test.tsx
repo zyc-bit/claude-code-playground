@@ -272,8 +272,9 @@ test('refreshes the pane and status line on every session.measure event, even wi
   breakdown = { ...sampleBreakdown(), totalTokens: 110_000, percentage: 55 }
   await $.session.measure({
     context: { tokens: 110_000, window: 200_000, percent: 55 },
+    rateLimits: [],
     changed: ['rateLimits'],
-  })
+  } as never)
 
   expect(statusUpdates.at(-1)).toBe('ctx 55% (110k/200k) · Sonnet 4.6 · xhigh')
 
@@ -282,4 +283,171 @@ test('refreshes the pane and status line on every session.measure event, even wi
   expect(await ui.find({ type: 'Text', text: /110k .* 200k tokens/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Updated/ })).toBeDefined()
   await ui.unmount()
+})
+
+const settle = () => new Promise<void>(done => { (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => void }).setTimeout(() => done(), 20) })
+
+test('refreshes after each main-thread response as the turn goes, not only at turn end', async ($, on) => {
+  const statusUpdates: (string | undefined)[] = []
+  let usageCalls = 0
+  let tokens = 60_000
+  let breakdown = sampleBreakdown()
+  mock.clock(on, { now: 10_000 })
+
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', (_, e) => {
+    statusUpdates.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('settings.read', () => ({ value: { effortLevel: 'xhigh' } }))
+  on('turn.step', async function* (_$, e) {
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [],
+      stopReason: 'tool_use',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    } as never
+  })
+  on('session.usage', () => {
+    usageCalls += 1
+    return {
+      value: {
+        startedAt: 1_000,
+        context: {
+          tokens,
+          window: 200_000,
+          percent: Math.round((tokens / 200_000) * 100),
+          breakdown,
+        },
+        rateLimits: [],
+        cost: { usd: 0.125 },
+        promptCache: { isWarm: true, ttl: '5m' },
+      },
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(statusUpdates.at(-1)).toBe('ctx 40% (80k/200k) · Sonnet 4.6 · xhigh')
+  const callsAfterStart = usageCalls
+
+  // The turn is still running: no session.measure fires between its requests.
+  tokens = 100_000
+  breakdown = { ...sampleBreakdown(), totalTokens: 100_000, percentage: 50 }
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-sonnet-4-6', effort: 'xhigh', messageCount: 4 } as never)) {
+    // drain the step
+  }
+  await settle()
+
+  expect(usageCalls).toBe(callsAfterStart + 1)
+  expect(statusUpdates.at(-1)).toBe('ctx 50% (100k/200k) · Sonnet 4.6 · xhigh')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /50%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /100k .* 200k tokens/ })).toBeDefined()
+  await ui.unmount()
+
+  // A subagent's request fills its own window: no refresh here.
+  tokens = 190_000
+  breakdown = { ...sampleBreakdown(), totalTokens: 190_000, percentage: 95 }
+  for await (const _ of $.turn.step({ turnId: 't1', index: 1, model: 'claude-sonnet-4-6', effort: 'xhigh', messageCount: 5, agentId: 'a1' } as never)) {
+    // drain the step
+  }
+  await settle()
+  expect(usageCalls).toBe(callsAfterStart + 1)
+  expect(statusUpdates.at(-1)).toBe('ctx 50% (100k/200k) · Sonnet 4.6 · xhigh')
+})
+
+test('a compaction shrinks the snapshot to the size the event carries without reading the old window', async ($, on) => {
+  const statusUpdates: (string | undefined)[] = []
+  let usageCalls = 0
+  mock.clock(on, { now: 10_000 })
+
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', (_, e) => {
+    statusUpdates.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('settings.read', () => ({ value: { effortLevel: 'xhigh' } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 31_120 }))
+  on('session.usage', () => {
+    usageCalls += 1
+    return {
+      value: {
+        startedAt: 1_000,
+        context: {
+          tokens: 80_000,
+          window: 200_000,
+          percent: 40,
+          breakdown: sampleBreakdown(),
+        },
+        rateLimits: [],
+        cost: { usd: 0.125 },
+        promptCache: { isWarm: true, ttl: '5m' },
+      },
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(statusUpdates.at(-1)).toBe('ctx 40% (80k/200k) · Sonnet 4.6 · xhigh')
+  const callsAfterStart = usageCalls
+
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never)
+
+  expect(usageCalls).toBe(callsAfterStart) // the engine has not answered since: nothing new to read
+  expect(statusUpdates.at(-1)).toBe('ctx 16% (31k/200k) · Sonnet 4.6 · xhigh')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /16%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /31k .* 200k tokens/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a compaction without tokensAfter refreshes, and a vetoed one leaves the snapshot alone', async ($, on) => {
+  const statusUpdates: (string | undefined)[] = []
+  let usageCalls = 0
+  let skip = false
+  mock.clock(on, { now: 10_000 })
+
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', (_, e) => {
+    statusUpdates.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-sonnet-4-6' }))
+  on('settings.read', () => ({ value: { effortLevel: 'xhigh' } }))
+  // A compaction without tokensAfter (precompute): ask the engine as before.
+  on('session.compact', () =>
+    skip
+      ? { skip: 'the conversation is small already' }
+      : { messages: [{ role: 'user', text: 'summary', toolUses: [] }] },
+  )
+  on('session.usage', () => {
+    usageCalls += 1
+    return {
+      value: {
+        startedAt: 1_000,
+        context: { tokens: 60_000, window: 200_000, percent: 30, breakdown: sampleBreakdown() },
+        rateLimits: [],
+      },
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const callsAfterStart = usageCalls
+  await $.session.compact({ trigger: 'precompute', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never)
+  expect(usageCalls).toBe(callsAfterStart + 1)
+  expect(statusUpdates.at(-1)).toBe('ctx 40% (80k/200k) · Sonnet 4.6 · xhigh')
+
+  // A vetoed compaction leaves the snapshot alone.
+  skip = true
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never)
+  expect(usageCalls).toBe(callsAfterStart + 1)
 })

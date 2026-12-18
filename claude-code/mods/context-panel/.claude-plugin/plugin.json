@@ -1,6 +1,6 @@
 {
   "name": "context-panel",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Compact Desktop-style context inspector pane and status line indicator",
   "types": "./types/index.d.ts"
 }

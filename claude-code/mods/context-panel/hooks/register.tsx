@@ -309,10 +309,14 @@ async function readSessionModel($: EngineInterface): Promise<string | undefined>
   return undefined
 }
 
+// Bumped by every snapshot write so an older, slower refresh cannot overwrite a newer reading.
+let refreshSeq = 0
+
 async function refreshSnapshot(
   $: EngineInterface,
   detail: ContextBreakdownDetail = 'summary',
 ): Promise<ContextSnapshot | null> {
+  const seq = ++refreshSeq
   const prev = await read($, snapshotAtom)
   if (prev) {
     await update($, snapshotAtom, cur =>
@@ -327,6 +331,7 @@ async function refreshSnapshot(
       readSessionModel($),
       prev?.effort ? Promise.resolve(prev.effort) : readInitialEffort($),
     ])
+    if (seq !== refreshSeq) return null
     const breakdown = usage.context.breakdown
       ? toBreakdownData(usage.context.breakdown)
       : undefined
@@ -360,11 +365,97 @@ async function refreshSnapshot(
     )
     return next
   } catch (err) {
+    if (seq !== refreshSeq) return null
     const message = err instanceof Error ? err.message : String(err)
     await update($, snapshotAtom, cur =>
       cur ? { ...cur, isRefreshing: false, error: message } : cur,
     )
     return null
+  }
+}
+
+// A compaction opens a new window that has yet to answer, so $.session.usage()
+// still reports the last response from before it: shrink the breakdown to the
+// size the compaction left instead. The rows that are not the conversation keep
+// their tokens, Messages takes the rest, and free space and the percentage
+// close around the new total.
+export function shrinkBreakdown(
+  bd: ContextBreakdownData,
+  tokensAfter: number,
+): ContextBreakdownData {
+  const window = bd.rawMaxTokens
+  const isMessages = (c: ContextCategoryEntry) =>
+    c.id === 'messages' || c.name.toLowerCase() === 'messages'
+  const fixed = bd.categories
+    .filter(c => c.kind === 'used' && !isMessages(c))
+    .reduce((n, c) => n + c.tokens, 0)
+  const buffer = bd.categories
+    .filter(c => c.kind === 'buffer')
+    .reduce((n, c) => n + c.tokens, 0)
+  const ceiling = window > 0 ? window : Math.max(tokensAfter, fixed)
+  const total = Math.min(Math.max(tokensAfter, fixed), ceiling)
+  const percentage =
+    window > 0 ? Math.round((total / window) * 100) : bd.percentage
+  return {
+    ...bd,
+    categories: bd.categories.map(c =>
+      isMessages(c)
+        ? { ...c, tokens: Math.max(0, total - fixed) }
+        : c.kind === 'free'
+          ? { ...c, tokens: Math.max(0, window - total - buffer) }
+          : c,
+    ),
+    totalTokens: total,
+    percentage,
+    messageBreakdown: undefined,
+  }
+}
+
+async function shrinkSnapshot(
+  $: EngineInterface,
+  tokensAfter: number,
+): Promise<void> {
+  refreshSeq += 1 // any refresh still in flight read the window before the compaction
+  const now = await $.clock.now()
+  await update($, snapshotAtom, cur => {
+    if (!cur) return cur
+    if (cur.breakdown) {
+      const breakdown = shrinkBreakdown(cur.breakdown, tokensAfter)
+      return {
+        ...cur,
+        tokens: breakdown.totalTokens,
+        percent: breakdown.percentage,
+        breakdown,
+        updatedAt: now,
+        isRefreshing: false,
+        error: undefined,
+      }
+    }
+    const percent =
+      cur.window > 0
+        ? Math.round((tokensAfter / cur.window) * 100)
+        : cur.percent
+    return {
+      ...cur,
+      tokens: tokensAfter,
+      percent,
+      updatedAt: now,
+      isRefreshing: false,
+      error: undefined,
+    }
+  })
+  const snap = await read($, snapshotAtom)
+  if (snap) {
+    $.ui.status(
+      formatStatusLine(
+        snap.tokens,
+        snap.window,
+        snap.percent,
+        snap.breakdown,
+        snap.model,
+        snap.effort,
+      ),
+    )
   }
 }
 
@@ -415,12 +506,30 @@ export const register: Register = on => {
         )
       }
     }
-    return yield* next(e)
+    const result = yield* next(e)
+    // session.measure only comes at the end of a main-thread turn: read the
+    // window after each response so the pane moves as the turn goes.
+    if (!e.agentId && result?.usage) {
+      void refreshSnapshot($, 'summary').catch(() => {})
+    }
+    return result
   })
 
   on('session.measure', async ($, e, next) => {
     await refreshSnapshot($, 'summary')
     return next(e)
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const res = await next(e)
+    if (!e.agentId && res.skip === undefined) {
+      if (res.tokensAfter === undefined) {
+        await refreshSnapshot($, 'summary')
+      } else {
+        await shrinkSnapshot($, res.tokensAfter)
+      }
+    }
+    return res
   })
 
   on('command.run', { command: 'effort' }, async ($, e, next) => {
